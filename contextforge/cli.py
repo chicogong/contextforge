@@ -8,6 +8,8 @@ from rich.console import Console
 from contextforge.parsers.markdown import MarkdownRuleParser
 from contextforge.adapters.cursor import CursorAdapter
 from contextforge.adapters.windsurf import WindsurfAdapter
+from contextforge.adapters.claude import ClaudeAdapter
+from contextforge.engine.matrix import RuleMatrixEngine
 
 app = typer.Typer(
     name="contextforge",
@@ -29,7 +31,7 @@ def sync(
         ["cursor", "windsurf"],
         "--target",
         "-t",
-        help="Target IDEs to sync (cursor, windsurf)",
+        help="Target IDEs to sync (cursor, windsurf, claude)",
     ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview changes without writing"),
 ) -> None:
@@ -63,6 +65,10 @@ def sync(
             adapter = WindsurfAdapter(project_dir)
             out = adapter.sync(content)
             synced_files.append(out)
+        elif t_clean == "claude":
+            adapter = ClaudeAdapter(project_dir)
+            out = adapter.sync(content)
+            synced_files.append(out)
 
     console.print("\n[bold green]✓ Sync completed successfully:[/]")
     for sf in synced_files:
@@ -75,32 +81,24 @@ def audit(
 ) -> None:
     """Audit agent rules for conflicts, duplicates, and token waste."""
     console.print(f"[bold blue]Auditing[/] agent rules in {path.resolve()}\n")
-    rule_files = []
-    for candidate in [".cursorrules", "CLAUDE.md", ".windsurfrules", "AGENTS.md"]:
-        f = path / candidate
-        if f.exists():
-            rule_files.append(f)
+    engine = RuleMatrixEngine()
+    res = engine.analyze_project(path.resolve())
 
-    if not rule_files:
+    if res["file_count"] == 0:
         console.print("[yellow]No rule files found in this directory.[/]")
         return
 
-    parser = MarkdownRuleParser()
-    total_rules = 0
-    total_chars = 0
+    for fname, size in res["file_sizes"].items():
+        console.print(f"  📄 [cyan]{fname:<18}[/] Size: {size:>5} B")
 
-    for rf in rule_files:
-        size = rf.stat().st_size
-        _, content = parser.parse_file(rf)
-        items = parser.extract_rules(content)
-        total_rules += len(items)
-        total_chars += size
-        console.print(f"  📄 [cyan]{rf.name:<18}[/] Size: {size:>5} B | Rules: {len(items):>2}")
+    console.print(f"\n[bold]Summary:[/] Rule files: [cyan]{res['file_count']}[/] | Total Rules: [bold]{res['total_rules']}[/] | Est. Prompt Context: [yellow]~{res['estimated_tokens']} Tokens[/]")
 
-    # 简单 Token 占用估计 (假设 4 字符/Token)
-    est_tokens = total_chars // 4
-    console.print(f"\n[bold]Summary:[/] Total rule files: [cyan]{len(rule_files)}[/] | Est. Prompt Context: [yellow]~{est_tokens} Tokens[/]")
-    console.print("[bold green]✓ Audit Status:[/] No critical rule conflicts detected.")
+    if res["duplicates"]:
+        console.print(f"\n[bold yellow]⚠️ Duplicates Detected:[/] {len(res['duplicates'])} duplicate rule items shared across files:")
+        for r_clean, files in res["duplicates"][:3]:
+            console.print(f"  - '[dim]{r_clean[:40]}...[/]' shared in {', '.join(files)}")
+    else:
+        console.print("[bold green]✓ Audit Status:[/] No duplicate or conflicting rules detected.")
 
 
 @app.command()
